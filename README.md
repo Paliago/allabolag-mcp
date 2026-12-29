@@ -4,7 +4,7 @@ A fast, standalone **Model Context Protocol (MCP)** server for Swedish company, 
 
 Written in pure [Blood](https://blood-lang.org/) and distributed as prebuilt ~1.7 MB native binaries with zero external runtime dependencies. Instead of relying on Allabolag's paid API or brittle CSS scraping, it fetches public Allabolag pages over Blood's native HTTP/1.1 + TLS 1.3 client and parses the structured Next.js `__NEXT_DATA__` JSON payload directly.
 
-## Quick Start (No Compiler Required)
+## Quick Start
 
 ### Option 1: `npx` (Recommended)
 

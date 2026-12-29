@@ -1,0 +1,33 @@
+{
+  "name": "allabolag-mcp",
+  "version": "0.2.0",
+  "description": "Fast, standalone MCP server for Swedish company, financial, and board data from allabolag.se",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Paliago/allabolag-mcp.git"
+  },
+  "homepage": "https://github.com/Paliago/allabolag-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/Paliago/allabolag-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "allabolag",
+    "sweden",
+    "swedish-companies",
+    "bolagsverket",
+    "ai"
+  ],
+  "bin": {
+    "allabolag-mcp": "./bin/allabolag-mcp.js"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

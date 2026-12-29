@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-15
+            asset: allabolag-mcp-darwin-arm64.tar.gz
+            experimental: false
+          - target: linux-x64
+            os: ubuntu-latest
+            asset: allabolag-mcp-linux-x64.tar.gz
+            experimental: false
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            asset: allabolag-mcp-linux-arm64.tar.gz
+            experimental: false
+          - target: windows-x64
+            os: windows-latest
+            asset: allabolag-mcp-windows-x64.zip
+            experimental: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Clang toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Install Blood (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood (Windows, experimental)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://blood-lang.org/install.ps1" -OutFile install-blood.ps1
+          pwsh -File install-blood.ps1 -NoPathUpdate
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Test & Build (macOS/Linux)
+        if: runner.os != 'Windows'
+        run: |
+          blood --version
+          blood test
+          mkdir -p dist
+          blood build allabolag_mcp.main -o ./dist/allabolag-mcp --release
+          tar -czf "dist/${{ matrix.asset }}" -C dist allabolag-mcp
+
+      - name: Test & Build (Windows, experimental)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          blood --version
+          blood test
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          blood build allabolag_mcp.main -o .\dist\allabolag-mcp.exe --release
+          Compress-Archive -Path .\dist\allabolag-mcp.exe -DestinationPath "dist\${{ matrix.asset }}" -Force
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.target }}
+          path: dist/${{ matrix.asset }}
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all built assets
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: asset-*
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > checksums.txt
+          cat checksums.txt
+
+      - name: Resolve tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          generate_release_notes: true
+          files: release-assets/*
+
+  publish-npm:
+    name: Publish to npm
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Sync version and README into npm package
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("npm/package.json", "utf8"));
+            pkg.version = process.argv[1];
+            fs.writeFileSync("npm/package.json", JSON.stringify(pkg, null, 2) + "\n");
+          ' "$VERSION"
+          cp README.md npm/README.md
+
+      - name: Publish to npm
+        working-directory: npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN secret is not set; skipping npm publish."
+            exit 0
+          fi
+          npm publish --provenance --access public

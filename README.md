@@ -116,7 +116,7 @@ printf '%s\n' \
 
 ## Releasing
 
-Push a version tag (e.g. `git tag v0.2.0 && git push origin v0.2.0`) to trigger `.github/workflows/release.yml`, which builds binaries for all platforms, creates a GitHub Release with SHA-256 checksums, and publishes `allabolag-mcp` to npm (when `NPM_TOKEN` is configured in repository secrets).
+Push a version tag (e.g. `git tag v0.2.0 && git push origin v0.2.0`) to trigger `.github/workflows/release.yml`, which builds binaries for all platforms, creates a GitHub Release with SHA-256 checksums, and publishes `allabolag-mcp` to npm via **Trusted Publishing (OIDC)** (no long-lived `NPM_TOKEN` secret required).
 
 ## Notes
 

@@ -133,7 +133,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
       - name: Sync version and README into npm package
@@ -152,13 +152,6 @@ jobs:
           ' "$VERSION"
           cp README.md npm/README.md
 
-      - name: Publish to npm
+      - name: Publish to npm (Trusted Publishing / OIDC)
         working-directory: npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "NPM_TOKEN secret is not set; skipping npm publish."
-            exit 0
-          fi
-          npm publish --provenance --access public
+        run: npm publish --provenance --access public

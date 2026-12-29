@@ -1,4 +1,4 @@
-namespace allabolag_mcp_blood.allabolag;
+namespace allabolag_mcp.allabolag;
 
 @derive(std.Eq, std.Show)
 pub struct FetchFail {
@@ -68,6 +68,29 @@ pub fn normalize_orgnr_or_path(raw: str) -> str fails { FetchFail } {
         fail FetchFail { message: "Organization number must contain 10 digits (got '${trimmed}')." }
     }
     "https://www.allabolag.se/${clean}"
+}
+
+pub fn normalize_person_id_or_path(raw: str) -> str fails { FetchFail } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail FetchFail { message: "person_id cannot be empty" }
+    }
+    if trimmed.starts_with("https://www.allabolag.se/") {
+        return trimmed
+    }
+    if trimmed.starts_with("/") {
+        return "https://www.allabolag.se${trimmed}"
+    }
+    if trimmed.starts_with("befattning/") {
+        return "https://www.allabolag.se/${trimmed}"
+    }
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 48u8 || b > 57u8 {
+            fail FetchFail { message: "Invalid person_id: '${trimmed}'. Expected a numeric Allabolag person ID (e.g. '10059979') or a /befattning/... path." }
+        }
+    }
+    "https://www.allabolag.se/befattning/-/-/${trimmed}"
 }
 
 pub fn format_orgnr(orgnr: str) -> str {
@@ -180,8 +203,7 @@ fn format_address(addr_opt: Option<std.json.Cursor>) -> Option<str> {
 pub fn format_search_results(next_data_json: str, query: str, limit: u64) -> str fails { FetchFail } {
     let bytes = std.bytes.of_str(next_data_json)
     let root = std.json.Cursor.new(bytes)
-    let props = opt_field_safe(root, "props")
-    let .Some(p) = props else { fail FetchFail { message: "Missing props in __NEXT_DATA__" } }
+    let .Some(p) = opt_field_safe(root, "props") else { fail FetchFail { message: "Missing props in __NEXT_DATA__" } }
     let .Some(pp) = opt_field_safe(p, "pageProps") else { fail FetchFail { message: "Missing pageProps in __NEXT_DATA__" } }
     let .Some(hd) = opt_field_safe(pp, "hydrationData") else { fail FetchFail { message: "Missing hydrationData in search response" } }
     let .Some(ss) = opt_field_safe(hd, "searchStore") else { fail FetchFail { message: "Missing searchStore in search response" } }
@@ -246,7 +268,16 @@ pub fn format_search_results(next_data_json: str, query: str, limit: u64) -> str
         if opt_field_safe(item, "contactPerson") is .Some(cp) {
             if opt_str_safe(cp, "name") is .Some(cp_name) {
                 let role = opt_str_safe(cp, "role") ?? "Contact"
-                out.push_str("   ${role}: ${cp_name}\n")
+                let pid = opt_str_safe(cp, "id")
+                if pid is .Some(p_id) {
+                    if !p_id.is_empty() {
+                        out.push_str("   ${role}: ${cp_name} (Person ID: ${p_id})\n")
+                    } else {
+                        out.push_str("   ${role}: ${cp_name}\n")
+                    }
+                } else {
+                    out.push_str("   ${role}: ${cp_name}\n")
+                }
             }
         }
         if !orgnr_raw.is_empty() {
@@ -257,6 +288,78 @@ pub fn format_search_results(next_data_json: str, query: str, limit: u64) -> str
 
     if count == 0u64 {
         out.push_str("No companies found matching your query.\n")
+    }
+
+    // Hint about matching people or inactive companies
+    if opt_field_safe(pp, "rolePersons") is .Some(rp) {
+        let rp_hits = opt_u64_safe(rp, "hits") ?? 0u64
+        if rp_hits > 0u64 {
+            out.push_str("Note: ${rp_hits} matching board/business person(s) also found — use `search_people` to inspect them.\n")
+        }
+    }
+    if opt_field_safe(ss, "inactiveCompanies") is .Some(ic) {
+        let ic_hits = opt_u64_safe(ic, "hits") ?? 0u64
+        if ic_hits > 0u64 {
+            out.push_str("Note: ${ic_hits} inactive/deregistered company match(es) also exist.\n")
+        }
+    }
+
+    out.to_str() ?? ""
+}
+
+pub fn format_search_people(next_data_json: str, query: str, limit: u64) -> str fails { FetchFail } {
+    let bytes = std.bytes.of_str(next_data_json)
+    let root = std.json.Cursor.new(bytes)
+    let .Some(p) = opt_field_safe(root, "props") else { fail FetchFail { message: "Missing props in __NEXT_DATA__" } }
+    let .Some(pp) = opt_field_safe(p, "pageProps") else { fail FetchFail { message: "Missing pageProps in __NEXT_DATA__" } }
+    let .Some(rp) = opt_field_safe(pp, "rolePersons") else { fail FetchFail { message: "Missing rolePersons in search response" } }
+
+    let hits = opt_u64_safe(rp, "hits") ?? 0u64
+    let pages = opt_u64_safe(rp, "pages") ?? 1u64
+    let current_page = opt_u64_safe(rp, "currentPage") ?? 1u64
+
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("People search results for \"${query}\" (${hits} total hits, page ${current_page}/${pages}):\n\n")
+
+    let .Some(arr) = opt_field_safe(rp, "businessPersons") else {
+        out.push_str("No people found.\n")
+        return out.to_str() ?? ""
+    }
+
+    let count: u64 = 0u64
+    loop {
+        if count >= limit { break }
+        let next_item = try { arr.next_elem()? } catch { std.json.Bad { .. } => .None }
+        let .Some(item) = next_item else { break }
+
+        let name = opt_str_safe(item, "name") ?? "(unknown)"
+        let pid = opt_str_safe(item, "personId") ?? ""
+        let age = opt_u64_safe(item, "age")
+        let bdate = opt_str_safe(item, "birthDate")
+        let nroles = opt_u64_safe(item, "numberOfRoles")
+
+        count = count + 1u64
+        out.push_str("${count}. ${name}")
+        if !pid.is_empty() {
+            out.push_str(" (Person ID: ${pid})")
+        }
+        out.push_str("\n")
+
+        let details: Vec<str> = []
+        if nroles is .Some(nr) { details.push("Roles: ${nr}") }
+        if age is .Some(a) { details.push("Age: ${a}") }
+        if bdate is .Some(bd) { details.push("Born: ${bd}") }
+        if !details.is_empty() {
+            out.push_str("   ${std.text.join(details, " | ")}\n")
+        }
+        if !pid.is_empty() {
+            out.push_str("   URL: https://www.allabolag.se/befattning/-/-/${pid}\n")
+        }
+        out.push_str("\n")
+    }
+
+    if count == 0u64 {
+        out.push_str("No people found matching your query.\n")
     }
     out.to_str() ?? ""
 }
@@ -310,6 +413,17 @@ pub fn format_company_profile(next_data_json: str) -> str fails { FetchFail } {
     if opt_string_or_int(co, "shareCapital") is .Some(sc) {
         out.push_str("Share Capital: ${sc} tkr\n")
     }
+    if opt_field_safe(co, "domicile") is .Some(dom) {
+        let dm = opt_str_safe(dom, "municipality") ?? ""
+        let dc = opt_str_safe(dom, "county") ?? ""
+        if !dm.is_empty() {
+            if !dc.is_empty() {
+                out.push_str("Domicile (Säte): ${dm}, ${dc}\n")
+            } else {
+                out.push_str("Domicile (Säte): ${dm}\n")
+            }
+        }
+    }
 
     // Tax registrations
     let taxes: Vec<str> = []
@@ -318,6 +432,24 @@ pub fn format_company_profile(next_data_json: str) -> str fails { FetchFail } {
     if opt_bool_safe(co, "registeredAsEnterprise") is .Some(true) { taxes.push("F-skatt / Enterprise") }
     if !taxes.is_empty() {
         out.push_str("Registrations: ${std.text.join(taxes, ", ")}\n")
+    }
+
+    // Status or payment remarks
+    if opt_bool_safe(co, "paymentRemarks") is .Some(true) {
+        out.push_str("Payment Remarks: Yes\n")
+    }
+    if opt_field_safe(co, "statusRemarks") is .Some(srem_cur) {
+        let srem = srem_cur
+        let rem_list: Vec<str> = []
+        loop {
+            let next_r = try { srem.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(r_elem) = next_r else { break }
+            let txt = r_elem.as_str() ?? ""
+            if !txt.is_empty() { rem_list.push(txt) }
+        }
+        if !rem_list.is_empty() {
+            out.push_str("Status Remarks: ${std.text.join(rem_list, "; ")}\n")
+        }
     }
 
     // Key figures
@@ -420,6 +552,34 @@ pub fn format_company_profile(next_data_json: str) -> str fails { FetchFail } {
         }
     }
 
+    // Shareholders (when populated)
+    if opt_field_safe(co, "shareholders") is .Some(sh_cur) {
+        let sh = sh_cur
+        let sh_lines: Vec<str> = []
+        let shown_sh: u64 = 0u64
+        loop {
+            if shown_sh >= 10u64 { break }
+            let next_sh = try { sh.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(s_item) = next_sh else { break }
+            let s_name = opt_str_safe(s_item, "name") ?? ""
+            let s_share = opt_string_or_int(s_item, "share")
+            if !s_name.is_empty() {
+                if s_share is .Some(pct) {
+                    sh_lines.push("- ${s_name} (${pct}%)")
+                } else {
+                    sh_lines.push("- ${s_name}")
+                }
+                shown_sh = shown_sh + 1u64
+            }
+        }
+        if !sh_lines.is_empty() {
+            let tot = opt_u64_safe(co, "totalShareholders")
+            out.push_str("\n## Shareholders")
+            if tot is .Some(t) { out.push_str(" (${t} total)") }
+            out.push_str("\n${std.text.join(sh_lines, "\n")}\n")
+        }
+    }
+
     // Recent announcements (up to 5)
     if opt_field_safe(co, "announcements") is .Some(anns_cur) {
         let anns = anns_cur
@@ -467,7 +627,7 @@ fn account_label(code: str) -> Option<(str, str)> {
     .None
 }
 
-pub fn format_company_financials(next_data_json: str, max_years: u64) -> str fails { FetchFail } {
+pub fn format_company_financials(next_data_json: str, max_years: u64, consolidated: bool) -> str fails { FetchFail } {
     let bytes = std.bytes.of_str(next_data_json)
     let co = get_company_cursor(bytes)?
 
@@ -475,11 +635,20 @@ pub fn format_company_financials(next_data_json: str, max_years: u64) -> str fai
     let orgnr = format_orgnr(opt_str_safe(co, "orgnr") ?? "")
 
     let out = std.bytes.Bytes.with_capacity(4096u64)
-    out.push_str("# Financials: ${name} (${orgnr})\n")
+    if consolidated {
+        out.push_str("# Consolidated Group Financials (Koncern): ${name} (${orgnr})\n")
+    } else {
+        out.push_str("# Financials: ${name} (${orgnr})\n")
+    }
     out.push_str("(Monetary figures in thousands of SEK / tkr unless noted)\n\n")
 
-    let .Some(accounts_arr) = opt_field_safe(co, "companyAccounts") else {
-        out.push_str("No annual financial accounts available for this company.\n")
+    let field_name = if consolidated { "corporateAccounts" } else { "companyAccounts" }
+    let .Some(accounts_arr) = opt_field_safe(co, field_name) else {
+        if consolidated {
+            out.push_str("No consolidated group financial accounts (koncernredovisning) available for this company.\n")
+        } else {
+            out.push_str("No annual financial accounts available for this company.\n")
+        }
         return out.to_str() ?? ""
     }
 
@@ -530,8 +699,24 @@ pub fn format_company_financials(next_data_json: str, max_years: u64) -> str fai
     }
 
     if shown == 0u64 {
-        out.push_str("No annual financial accounts found.\n")
+        if consolidated {
+            out.push_str("No consolidated group financial accounts found.\n")
+        } else {
+            out.push_str("No annual financial accounts found.\n")
+        }
     }
+
+    // Hint if consolidated accounts exist when viewing standalone accounts
+    if !consolidated {
+        if opt_field_safe(co, "corporateAccounts") is .Some(ca_cur) {
+            let ca = ca_cur
+            let first = try { ca.next_elem()? } catch { std.json.Bad { .. } => .None }
+            if first.is_some() {
+                out.push_str("Note: Consolidated group accounts (koncernredovisning) are also available — call `get_company_financials` with `consolidated: true`.\n")
+            }
+        }
+    }
+
     out.to_str() ?? ""
 }
 
@@ -564,14 +749,24 @@ pub fn format_company_board(next_data_json: str) -> str fails { FetchFail } {
                         let mname = opt_str_safe(m, "name") ?? "(unknown)"
                         let mrole = opt_str_safe(m, "role") ?? ""
                         let mtype = opt_str_safe(m, "type") ?? "Person"
+                        let mid = opt_str_safe(m, "id")
                         let bdate = opt_str_safe(m, "birthDate")
                         out.push_str("- ${mname} — ${mrole}")
                         if mtype == "Company" {
-                            if opt_str_safe(m, "id") is .Some(cid) {
+                            if mid is .Some(cid) {
                                 out.push_str(" (Company, Org.nr: ${format_orgnr(cid)})")
                             }
-                        } else if bdate is .Some(bd) {
-                            out.push_str(" (born ${bd})")
+                        } else {
+                            let meta: Vec<str> = []
+                            if mid is .Some(pid) {
+                                if !pid.is_empty() { meta.push("Person ID: ${pid}") }
+                            }
+                            if bdate is .Some(bd) {
+                                if !bd.is_empty() { meta.push("born ${bd}") }
+                            }
+                            if !meta.is_empty() {
+                                out.push_str(" (${std.text.join(meta, ", ")})")
+                            }
                         }
                         out.push_str("\n")
                     }
@@ -597,9 +792,165 @@ pub fn format_company_board(next_data_json: str) -> str fails { FetchFail } {
             for sl in sig_lines {
                 out.push_str("- ${sl}\n")
             }
+            out.push_str("\n")
         }
     }
 
+    if opt_field_safe(co, "procuration") is .Some(proc_cur) {
+        let proc = proc_cur
+        let proc_lines: Vec<str> = []
+        loop {
+            let next_p = try { proc.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(p_elem) = next_p else { break }
+            let txt = p_elem.as_str() ?? ""
+            if !txt.is_empty() { proc_lines.push(txt) }
+        }
+        if !proc_lines.is_empty() {
+            out.push_str("## Procuration (Prokura)\n")
+            for pl in proc_lines {
+                out.push_str("- ${pl}\n")
+            }
+            out.push_str("\n")
+        }
+    }
+
+    out.push_str("Tip: Pass any Person ID to `get_person` to see all companies and co-directors connected to that person.\n")
+    out.to_str() ?? ""
+}
+
+fn latest_role_summary(role_cur: std.json.Cursor) -> Option<str> {
+    let .Some(accs_cur) = opt_field_safe(role_cur, "companyAccounts") else { return .None }
+    let accs = accs_cur
+    let first_yr = try { accs.next_elem()? } catch { std.json.Bad { .. } => .None }
+    let .Some(yr) = first_yr else { return .None }
+    let year = opt_str_safe(yr, "year") ?? ""
+    let sdi: Option<str> = .None
+    let tr: Option<str> = .None
+    if opt_field_safe(yr, "accounts") is .Some(lines_cur) {
+        let lines = lines_cur
+        loop {
+            let next_l = try { lines.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(line) = next_l else { break }
+            let code = opt_str_safe(line, "code") ?? ""
+            if code == "SDI" {
+                sdi = opt_string_or_int(line, "amount")
+            } else if code == "TR" {
+                tr = opt_string_or_int(line, "amount")
+            }
+        }
+    }
+    let parts: Vec<str> = []
+    if sdi is .Some(s) { parts.push("Revenue: ${s} tkr") }
+    if tr is .Some(t) { parts.push("Margin: ${t}%") }
+    if parts.is_empty() { return .None }
+    if !year.is_empty() {
+        return .Some("${year}: ${std.text.join(parts, ", ")}")
+    }
+    .Some(std.text.join(parts, ", "))
+}
+
+pub fn format_person_profile(next_data_json: str, max_connections: u64) -> str fails { FetchFail } {
+    let bytes = std.bytes.of_str(next_data_json)
+    let root = std.json.Cursor.new(bytes)
+    let .Some(p) = opt_field_safe(root, "props") else { fail FetchFail { message: "Missing props in __NEXT_DATA__" } }
+    let .Some(pp) = opt_field_safe(p, "pageProps") else { fail FetchFail { message: "Missing pageProps in __NEXT_DATA__" } }
+    let .Some(rp) = opt_field_safe(pp, "rolePerson") else {
+        fail FetchFail { message: "Person not found in Allabolag page data." }
+    }
+
+    let name = opt_str_safe(rp, "name") ?? "(unknown)"
+    let pid = opt_str_safe(rp, "personId") ?? ""
+    let age = opt_u64_safe(rp, "age")
+    let bdate = opt_str_safe(rp, "birthDate")
+    let nroles = opt_u64_safe(rp, "numberOfRoles")
+
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("# ${name}\n")
+    if !pid.is_empty() { out.push_str("Person ID: ${pid}\n") }
+    if age is .Some(a) { out.push_str("Age: ${a}\n") }
+    if bdate is .Some(bd) { out.push_str("Birth Date: ${bd}\n") }
+    if nroles is .Some(nr) { out.push_str("Total Registered Roles: ${nr}\n") }
+
+    // Company roles
+    if opt_field_safe(rp, "roles") is .Some(roles_cur) {
+        let roles = roles_cur
+        out.push_str("\n## Company Roles\n")
+        let role_count: u64 = 0u64
+        loop {
+            let next_r = try { roles.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(r) = next_r else { break }
+            let cname = opt_str_safe(r, "name") ?? "(unknown)"
+            let cid = opt_str_safe(r, "id") ?? ""
+            let rname = opt_str_safe(r, "role") ?? ""
+            out.push_str("- ${cname}")
+            if !cid.is_empty() {
+                out.push_str(" (Org.nr: ${format_orgnr(cid)})")
+            }
+            if !rname.is_empty() {
+                out.push_str(" — ${rname}")
+            }
+            if latest_role_summary(r) is .Some(summ) {
+                out.push_str(" [${summ}]")
+            }
+            out.push_str("\n")
+            role_count = role_count + 1u64
+        }
+        if role_count == 0u64 {
+            out.push_str("No active company roles listed.\n")
+        }
+    }
+
+    // Ownerships (when present)
+    if opt_field_safe(rp, "ownerships") is .Some(own_cur) {
+        let owns = own_cur
+        let own_lines: Vec<str> = []
+        loop {
+            let next_o = try { owns.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(o) = next_o else { break }
+            let oname = opt_str_safe(o, "name") ?? ""
+            let oid = opt_str_safe(o, "orgnr") ?? opt_str_safe(o, "id") ?? ""
+            if !oname.is_empty() {
+                if !oid.is_empty() {
+                    own_lines.push("- ${oname} (Org.nr: ${format_orgnr(oid)})")
+                } else {
+                    own_lines.push("- ${oname}")
+                }
+            }
+        }
+        if !own_lines.is_empty() {
+            out.push_str("\n## Ownerships\n${std.text.join(own_lines, "\n")}\n")
+        }
+    }
+
+    // Connections (co-directors)
+    if opt_field_safe(rp, "connections") is .Some(conn_cur) {
+        let conns = conn_cur
+        let conn_lines: Vec<str> = []
+        let shown: u64 = 0u64
+        loop {
+            if shown >= max_connections { break }
+            let next_c = try { conns.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(c) = next_c else { break }
+            let cname = opt_str_safe(c, "name") ?? ""
+            let cpid = opt_str_safe(c, "personId") ?? ""
+            let ccount = opt_u64_safe(c, "numberOfConnections")
+            if !cname.is_empty() {
+                let line = std.bytes.Bytes.with_capacity(96u64)
+                line.push_str("- ${cname}")
+                if !cpid.is_empty() { line.push_str(" (Person ID: ${cpid})") }
+                if ccount is .Some(n) { line.push_str(" — ${n} connection(s)") }
+                conn_lines.push(line.to_str() ?? "")
+                shown = shown + 1u64
+            }
+        }
+        if !conn_lines.is_empty() {
+            out.push_str("\n## Board Connections (Co-Directors)\n${std.text.join(conn_lines, "\n")}\n")
+        }
+    }
+
+    if !pid.is_empty() {
+        out.push_str("\nSource: https://www.allabolag.se/befattning/-/-/${pid}\n")
+    }
     out.to_str() ?? ""
 }
 
@@ -617,6 +968,20 @@ pub fn search_companies(query: str, page: u64, limit: u64) -> str needs { http.C
     format_search_results(next_data, trimmed, eff_limit)?
 }
 
+pub fn search_people(query: str, page: u64, limit: u64) -> str needs { http.Client } fails { FetchFail } {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        fail FetchFail { message: "Search query cannot be empty." }
+    }
+    let eff_page = if page == 0u64 { 1u64 } else { page }
+    let eff_limit = if limit == 0u64 { 10u64 } else if limit > 25u64 { 25u64 } else { limit }
+    let encoded = url_encode(trimmed)
+    let url = "https://www.allabolag.se/bransch-s%C3%B6k?q=${encoded}&page=${eff_page}"
+    let html = fetch_html(url)?
+    let next_data = extract_next_data(html)?
+    format_search_people(next_data, trimmed, eff_limit)?
+}
+
 pub fn get_company(orgnr_or_path: str) -> str needs { http.Client } fails { FetchFail } {
     let url = normalize_orgnr_or_path(orgnr_or_path)?
     let html = fetch_html(url)?
@@ -624,12 +989,12 @@ pub fn get_company(orgnr_or_path: str) -> str needs { http.Client } fails { Fetc
     format_company_profile(next_data)?
 }
 
-pub fn get_company_financials(orgnr_or_path: str, years: u64) -> str needs { http.Client } fails { FetchFail } {
+pub fn get_company_financials(orgnr_or_path: str, years: u64, consolidated: bool) -> str needs { http.Client } fails { FetchFail } {
     let url = normalize_orgnr_or_path(orgnr_or_path)?
     let eff_years = if years == 0u64 { 5u64 } else { years }
     let html = fetch_html(url)?
     let next_data = extract_next_data(html)?
-    format_company_financials(next_data, eff_years)?
+    format_company_financials(next_data, eff_years, consolidated)?
 }
 
 pub fn get_company_board(orgnr_or_path: str) -> str needs { http.Client } fails { FetchFail } {
@@ -637,4 +1002,12 @@ pub fn get_company_board(orgnr_or_path: str) -> str needs { http.Client } fails 
     let html = fetch_html(url)?
     let next_data = extract_next_data(html)?
     format_company_board(next_data)?
+}
+
+pub fn get_person(person_id_or_path: str, max_connections: u64) -> str needs { http.Client } fails { FetchFail } {
+    let url = normalize_person_id_or_path(person_id_or_path)?
+    let eff_max = if max_connections == 0u64 { 20u64 } else if max_connections > 100u64 { 100u64 } else { max_connections }
+    let html = fetch_html(url)?
+    let next_data = extract_next_data(html)?
+    format_person_profile(next_data, eff_max)?
 }

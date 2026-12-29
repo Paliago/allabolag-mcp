@@ -1,7 +1,7 @@
-namespace allabolag_mcp_blood.mcp;
+namespace allabolag_mcp.mcp;
 
 const SERVER_NAME: str = "allabolag-mcp"
-const SERVER_VERSION: str = "0.1.0"
+const SERVER_VERSION: str = "0.2.0"
 const DEFAULT_PROTOCOL_VERSION: str = "2025-11-25"
 
 @derive(std.Json)
@@ -17,7 +17,7 @@ struct ToolCallResult {
 }
 
 fn tools_list_json() -> str {
-    r#"{"tools":[{"name":"search_companies","description":"Search Swedish companies on allabolag.se by name, keyword, industry, or organization number.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Company name, keyword, industry, or Swedish organization number to search for."},"page":{"type":"integer","description":"Result page number (1-indexed, 25 results per page). Default: 1.","minimum":1},"limit":{"type":"integer","description":"Maximum number of results to return from the page (1-25). Default: 10.","minimum":1,"maximum":25}},"required":["query"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company","description":"Get a full Swedish company profile from allabolag.se including status, tax registrations, addresses, industries, purpose, key figures, corporate structure, and recent filings.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company_financials","description":"Get multi-year annual financial statements and key ratios (revenue, operating profit, EBITDA, net profit, equity, assets, solidity, ROE, employees, salaries) for a Swedish company from allabolag.se.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."},"years":{"type":"integer","description":"Maximum number of recent fiscal years to return. Default: 5.","minimum":1,"maximum":20}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company_board","description":"Get board members, executives, auditors, and signatory rules (firmateckning) for a Swedish company from allabolag.se.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}}]}"#
+    r#"{"tools":[{"name":"search_companies","description":"Search Swedish companies on allabolag.se by name, keyword, industry, or organization number.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Company name, keyword, industry, or Swedish organization number to search for."},"page":{"type":"integer","description":"Result page number (1-indexed, 25 results per page). Default: 1.","minimum":1},"limit":{"type":"integer","description":"Maximum number of results to return from the page (1-25). Default: 10.","minimum":1,"maximum":25}},"required":["query"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"search_people","description":"Search Swedish board members, CEOs, and business persons on allabolag.se by name to find their Person ID and role count.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Full or partial name of a person to search for."},"page":{"type":"integer","description":"Result page number (1-indexed). Default: 1.","minimum":1},"limit":{"type":"integer","description":"Maximum number of results to return (1-25). Default: 10.","minimum":1,"maximum":25}},"required":["query"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company","description":"Get a full Swedish company profile from allabolag.se including status, domicile, tax registrations, remarks, addresses, industries, purpose, key figures, corporate structure, shareholders, and recent filings.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company_financials","description":"Get multi-year annual financial statements and key ratios (revenue, operating profit, EBITDA, net profit, equity, assets, solidity, ROE, employees, salaries) for a Swedish company from allabolag.se.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."},"years":{"type":"integer","description":"Maximum number of recent fiscal years to return. Default: 5.","minimum":1,"maximum":20},"consolidated":{"type":"boolean","description":"Set to true to fetch consolidated group financials (koncernredovisning) instead of standalone company financials. Default: false."}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company_board","description":"Get board members, executives, auditors, Person IDs, signatory rules (firmateckning), and procuration (prokura) for a Swedish company from allabolag.se.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_person","description":"Get a Swedish business person's profile from allabolag.se including all company roles (with org.nr and latest revenue/margin), ownerships, and co-director connections. Ideal for traversing company groups and board networks.","inputSchema":{"type":"object","properties":{"person_id":{"type":"string","description":"Numeric Allabolag Person ID (from get_company_board, search_people, or search_companies, e.g. '10059979') or a /befattning/... path."},"max_connections":{"type":"integer","description":"Maximum number of co-director connections to include (1-100). Default: 20.","minimum":1,"maximum":100}},"required":["person_id"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}}]}"#
 }
 
 fn negotiate_protocol_version(params_opt: Option<str>) -> str {
@@ -36,7 +36,7 @@ fn initialize_result_json(protocol_version: str) -> str {
     let v_json = std.json.encode(protocol_version)
     let name_json = std.json.encode(SERVER_NAME)
     let ver_json = std.json.encode(SERVER_VERSION)
-    "{\"protocolVersion\":${v_json},\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":${name_json},\"version\":${ver_json}},\"instructions\":\"Use search_companies to find Swedish companies by name or keyword, then use get_company, get_company_financials, or get_company_board with the 10-digit organization number (orgnr).\"}"
+    "{\"protocolVersion\":${v_json},\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":${name_json},\"version\":${ver_json}},\"instructions\":\"Use search_companies or search_people to find Swedish companies and board members, then use get_company, get_company_financials, get_company_board, and get_person to traverse company groups and board networks.\"}"
 }
 
 fn discover_result_json() -> str {
@@ -96,10 +96,32 @@ fn handle_tool_call(id: jsonrpc.Id, params_opt: Option<str>) -> str needs { http
         let limit = (try { args.opt_u64("limit")? } catch { std.json.Bad { .. } => .None }) ?? 10u64
 
         let out_json = try {
-            let txt = allabolag_mcp_blood.allabolag.search_companies(query, page, limit)?
+            let txt = allabolag_mcp.allabolag.search_companies(query, page, limit)?
             encode_tool_text(txt, false)
         } catch {
-            allabolag_mcp_blood.allabolag.FetchFail { message } => {
+            allabolag_mcp.allabolag.FetchFail { message } => {
+                encode_tool_text("Error: ${message}", true)
+            }
+        }
+        return encode_rpc_result_raw(id, out_json)
+    }
+
+    if tool_name == "search_people" {
+        let .Some(args) = args_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing arguments for search_people")
+        }
+        let q_opt = try { args.opt_str("query")? } catch { std.json.Bad { .. } => .None }
+        let .Some(query) = q_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'query'")
+        }
+        let page = (try { args.opt_u64("page")? } catch { std.json.Bad { .. } => .None }) ?? 1u64
+        let limit = (try { args.opt_u64("limit")? } catch { std.json.Bad { .. } => .None }) ?? 10u64
+
+        let out_json = try {
+            let txt = allabolag_mcp.allabolag.search_people(query, page, limit)?
+            encode_tool_text(txt, false)
+        } catch {
+            allabolag_mcp.allabolag.FetchFail { message } => {
                 encode_tool_text("Error: ${message}", true)
             }
         }
@@ -115,10 +137,10 @@ fn handle_tool_call(id: jsonrpc.Id, params_opt: Option<str>) -> str needs { http
             return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'orgnr'")
         }
         let out_json = try {
-            let txt = allabolag_mcp_blood.allabolag.get_company(orgnr)?
+            let txt = allabolag_mcp.allabolag.get_company(orgnr)?
             encode_tool_text(txt, false)
         } catch {
-            allabolag_mcp_blood.allabolag.FetchFail { message } => {
+            allabolag_mcp.allabolag.FetchFail { message } => {
                 encode_tool_text("Error: ${message}", true)
             }
         }
@@ -134,11 +156,12 @@ fn handle_tool_call(id: jsonrpc.Id, params_opt: Option<str>) -> str needs { http
             return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'orgnr'")
         }
         let years = (try { args.opt_u64("years")? } catch { std.json.Bad { .. } => .None }) ?? 5u64
+        let consolidated = (try { args.opt_bool("consolidated")? } catch { std.json.Bad { .. } => .None }) ?? false
         let out_json = try {
-            let txt = allabolag_mcp_blood.allabolag.get_company_financials(orgnr, years)?
+            let txt = allabolag_mcp.allabolag.get_company_financials(orgnr, years, consolidated)?
             encode_tool_text(txt, false)
         } catch {
-            allabolag_mcp_blood.allabolag.FetchFail { message } => {
+            allabolag_mcp.allabolag.FetchFail { message } => {
                 encode_tool_text("Error: ${message}", true)
             }
         }
@@ -154,10 +177,30 @@ fn handle_tool_call(id: jsonrpc.Id, params_opt: Option<str>) -> str needs { http
             return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'orgnr'")
         }
         let out_json = try {
-            let txt = allabolag_mcp_blood.allabolag.get_company_board(orgnr)?
+            let txt = allabolag_mcp.allabolag.get_company_board(orgnr)?
             encode_tool_text(txt, false)
         } catch {
-            allabolag_mcp_blood.allabolag.FetchFail { message } => {
+            allabolag_mcp.allabolag.FetchFail { message } => {
+                encode_tool_text("Error: ${message}", true)
+            }
+        }
+        return encode_rpc_result_raw(id, out_json)
+    }
+
+    if tool_name == "get_person" {
+        let .Some(args) = args_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing arguments for get_person")
+        }
+        let pid_opt = try { args.opt_str("person_id")? } catch { std.json.Bad { .. } => .None }
+        let .Some(person_id) = pid_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'person_id'")
+        }
+        let max_conn = (try { args.opt_u64("max_connections")? } catch { std.json.Bad { .. } => .None }) ?? 20u64
+        let out_json = try {
+            let txt = allabolag_mcp.allabolag.get_person(person_id, max_conn)?
+            encode_tool_text(txt, false)
+        } catch {
+            allabolag_mcp.allabolag.FetchFail { message } => {
                 encode_tool_text("Error: ${message}", true)
             }
         }

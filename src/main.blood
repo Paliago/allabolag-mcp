@@ -1,4 +1,4 @@
-namespace allabolag_mcp_blood;
+namespace allabolag_mcp;
 
 fn write_line_stdout(line: str) needs { std.sys.Stdio } {
     let out = std.bytes.Bytes.with_capacity(line.len() + 1u64)
@@ -37,7 +37,7 @@ fn process_buffered_lines(mut buf: std.bytes.Bytes) needs { std.sys.Stdio, http.
         buf = move rem
 
         let line_str = line_bytes.to_str() ?? ""
-        if allabolag_mcp_blood.mcp.handle_line(line_str) is .Some(reply) {
+        if allabolag_mcp.mcp.handle_line(line_str) is .Some(reply) {
             write_line_stdout(reply)
         }
     }
@@ -57,10 +57,9 @@ pub fn main() -> () {
                     }
                 }
                 if n == 0u64 {
-                    // Process any trailing line without newline on EOF
                     if !pending.is_empty() {
                         let tail = pending.to_str() ?? ""
-                        if allabolag_mcp_blood.mcp.handle_line(tail) is .Some(reply) {
+                        if allabolag_mcp.mcp.handle_line(tail) is .Some(reply) {
                             write_line_stdout(reply)
                         }
                     }

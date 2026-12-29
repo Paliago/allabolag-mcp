@@ -1,0 +1,73 @@
+namespace allabolag_mcp_blood;
+
+fn write_line_stdout(line: str) needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.with_capacity(line.len() + 1u64)
+    out.push_str(line)
+    out.push_byte(10u8)
+    try {
+        std.sys.Stdio.write_out(out.view_of())?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("allabolag-mcp: failed writing response to stdout")
+        }
+    }
+}
+
+fn process_buffered_lines(mut buf: std.bytes.Bytes) needs { std.sys.Stdio, http.Client } {
+    loop {
+        let view = buf.view_of()
+        let nl_pos: Option<u64> = .None
+        for i in 0u64..view.len() {
+            if view[i] == 10u8 {
+                nl_pos = .Some(i)
+                break
+            }
+        }
+        let .Some(pos) = nl_pos else { break }
+
+        let line_bytes = std.bytes.Bytes.with_capacity(pos)
+        if pos > 0u64 {
+            line_bytes.push_bytes(view[0u64..pos])
+        }
+        let rem_len = view.len() - (pos + 1u64)
+        let rem = std.bytes.Bytes.with_capacity(rem_len)
+        if rem_len > 0u64 {
+            rem.push_bytes(view[(pos + 1u64)..view.len()])
+        }
+        buf = move rem
+
+        let line_str = line_bytes.to_str() ?? ""
+        if allabolag_mcp_blood.mcp.handle_line(line_str) is .Some(reply) {
+            write_line_stdout(reply)
+        }
+    }
+}
+
+pub fn main() -> () {
+    provide { std.sys.Host } {
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+            let pending = std.bytes.Bytes.with_capacity(4096u64)
+            loop {
+                let n = try {
+                    std.sys.Stdio.read_in(mut pending)?
+                } catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("allabolag-mcp: stdin read error")
+                        break
+                    }
+                }
+                if n == 0u64 {
+                    // Process any trailing line without newline on EOF
+                    if !pending.is_empty() {
+                        let tail = pending.to_str() ?? ""
+                        if allabolag_mcp_blood.mcp.handle_line(tail) is .Some(reply) {
+                            write_line_stdout(reply)
+                        }
+                    }
+                    break
+                }
+                process_buffered_lines(mut pending)
+            }
+        }
+    }
+}

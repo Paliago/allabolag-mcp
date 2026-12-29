@@ -1,0 +1,114 @@
+namespace allabolag_mcp_blood.tests;
+
+test "url_encode handles spaces and Swedish characters" {
+    assert allabolag_mcp_blood.allabolag.url_encode("Spotify AB") == "Spotify%20AB"
+    assert allabolag_mcp_blood.allabolag.url_encode("Åhléns") == "%C3%85hl%C3%A9ns"
+    assert allabolag_mcp_blood.allabolag.url_encode("556703-7485") == "556703-7485"
+}
+
+test "normalize_orgnr_or_path accepts orgnr formats and paths" {
+    assert allabolag_mcp_blood.allabolag.normalize_orgnr_or_path("556703-7485")? == "https://www.allabolag.se/5567037485"
+    assert allabolag_mcp_blood.allabolag.normalize_orgnr_or_path("5567037485")? == "https://www.allabolag.se/5567037485"
+    assert allabolag_mcp_blood.allabolag.normalize_orgnr_or_path(" 556703 7485 ")? == "https://www.allabolag.se/5567037485"
+    assert allabolag_mcp_blood.allabolag.normalize_orgnr_or_path("/foretag/spotify-ab/stockholm/2K2GXM5I5YH40")? == "https://www.allabolag.se/foretag/spotify-ab/stockholm/2K2GXM5I5YH40"
+    assert allabolag_mcp_blood.allabolag.normalize_orgnr_or_path("https://www.allabolag.se/5567037485")? == "https://www.allabolag.se/5567037485"
+}
+
+test "normalize_orgnr_or_path rejects invalid orgnr" {
+    let failed = try {
+        let _ = allabolag_mcp_blood.allabolag.normalize_orgnr_or_path("12345")?
+        false
+    } catch {
+        allabolag_mcp_blood.allabolag.FetchFail { .. } => true
+    }
+    assert failed
+}
+
+test "extract_next_data extracts embedded JSON" {
+    let html = "<html><head></head><body><script id=\"__NEXT_DATA__\" type=\"application/json\">{\"props\":{\"pageProps\":{\"ok\":true}}}</script></body></html>"
+    let extracted = allabolag_mcp_blood.allabolag.extract_next_data(html)?
+    assert extracted == "{\"props\":{\"pageProps\":{\"ok\":true}}}"
+}
+
+test "format_search_results parses searchStore payload" {
+    let payload = r#"{"props":{"pageProps":{"hydrationData":{"searchStore":{"companies":{"hits":42,"pages":2,"currentPage":1,"companies":[{"name":"Spotify AB","orgnr":"5567037485","revenue":"114518989","profit":"22229937","employees":"1271","location":{"municipality":"Stockholm","county":"Stockholm"},"currentIndustry":{"name":"Radio, TV-programbolag"},"contactPerson":{"name":"Carl Peter Christian Luiga","role":"Ordförande"}}]}}}}}}"#
+    let formatted = allabolag_mcp_blood.allabolag.format_search_results(payload, "Spotify", 10u64)?
+    assert formatted.contains("Spotify AB")
+    assert formatted.contains("556703-7485")
+    assert formatted.contains("42 total hits")
+    assert formatted.contains("114518989 tkr")
+    assert formatted.contains("Ordförande: Carl Peter Christian Luiga")
+}
+
+test "format_company_profile, financials, and board parse company payload" {
+    let payload = r#"{"props":{"pageProps":{"company":{"name":"Spotify AB","legalName":"Spotify AB","orgnr":"5567037485","companyType":{"name":"Aktiebolag"},"status":{"status":"ACTIVE"},"foundationYear":"2006","registrationDate":"2006-05-10","shareCapital":"11","registeredForVat":true,"registeredForPayrollTax":true,"revenue":"114518989","profit":"19299658","employees":"1271","companyAccountsLastUpdatedDate":"2025-12","purpose":"Digital media services.","visitorAddress":{"addressLine":"Regeringsgatan 19","zipCode":"111 53","postPlace":"Stockholm"},"industries":[{"name":"Radio, TV-programbolag"}],"companyAccounts":[{"year":"2025","periodStart":"2025-01-01","periodEnd":"2025-12-31","currency":"SEK","accounts":[{"code":"SDI","amount":"114518989"},{"code":"DR","amount":"19299658"},{"code":"EKA","amount":"60.1"},{"code":"ANT","amount":"1271"}]}],"roles":{"numberOfRoles":2,"roleGroups":[{"name":"Board","roles":[{"type":"Person","name":"Jane Doe","role":"Ordförande","birthDate":"01.02.1980"}]},{"name":"Revision","roles":[{"type":"Company","name":"Ernst & Young Aktiebolag","role":"Revisor","id":"5560535873"}]}]},"signatories":["Firman tecknas av styrelsen"]}}}}"#
+
+    let profile = allabolag_mcp_blood.allabolag.format_company_profile(payload)?
+    assert profile.contains("# Spotify AB")
+    assert profile.contains("Org.nr: 556703-7485")
+    assert profile.contains("VAT (Moms)")
+    assert profile.contains("Digital media services.")
+
+    let fin = allabolag_mcp_blood.allabolag.format_company_financials(payload, 5u64)?
+    assert fin.contains("Fiscal Year 2025")
+    assert fin.contains("Net Turnover (Omsättning): 114518989 tkr")
+    assert fin.contains("Solidity (Soliditet): 60.1 %")
+
+    let board = allabolag_mcp_blood.allabolag.format_company_board(payload)?
+    assert board.contains("Jane Doe — Ordförande (born 01.02.1980)")
+    assert board.contains("Ernst & Young Aktiebolag — Revisor (Company, Org.nr: 556053-5873)")
+    assert board.contains("Firman tecknas av styrelsen")
+}
+
+test "MCP protocol initialize, ping, tools/list, server/discover, notifications" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let init_reply = allabolag_mcp_blood.mcp.handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#
+        )
+        let .Some(init_str) = init_reply else { assert false }
+        assert init_str.contains("\"protocolVersion\":\"2025-11-25\"")
+        assert init_str.contains("\"name\":\"allabolag-mcp\"")
+
+        // Notification returns None
+        let note_reply = allabolag_mcp_blood.mcp.handle_line(
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        )
+        assert note_reply.is_none()
+
+        // Ping
+        let ping_reply = allabolag_mcp_blood.mcp.handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#
+        )
+        let .Some(ping_str) = ping_reply else { assert false }
+        assert ping_str.contains("\"result\":{}")
+
+        // tools/list
+        let list_reply = allabolag_mcp_blood.mcp.handle_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#
+        )
+        let .Some(list_str) = list_reply else { assert false }
+        assert list_str.contains("search_companies")
+        assert list_str.contains("get_company_financials")
+        assert list_str.contains("get_company_board")
+
+        // 2026-07-28 stateless server/discover
+        let disc_reply = allabolag_mcp_blood.mcp.handle_line(
+            r#"{"jsonrpc":"2.0","id":"disc-1","method":"server/discover"}"#
+        )
+        let .Some(disc_str) = disc_reply else { assert false }
+        assert disc_str.contains("\"protocolVersion\":\"2026-07-28\"")
+        assert disc_str.contains("search_companies")
+
+        // Unknown method -> -32601
+        let unk_reply = allabolag_mcp_blood.mcp.handle_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"does/not/exist"}"#
+        )
+        let .Some(unk_str) = unk_reply else { assert false }
+        assert unk_str.contains("-32601")
+
+        // Parse error -> -32700
+        let bad_reply = allabolag_mcp_blood.mcp.handle_line("{not json")
+        let .Some(bad_str) = bad_reply else { assert false }
+        assert bad_str.contains("-32700")
+    }
+}

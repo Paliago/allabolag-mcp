@@ -1,0 +1,235 @@
+namespace allabolag_mcp_blood.mcp;
+
+const SERVER_NAME: str = "allabolag-mcp"
+const SERVER_VERSION: str = "0.1.0"
+const DEFAULT_PROTOCOL_VERSION: str = "2025-11-25"
+
+@derive(std.Json)
+struct TextContent {
+    r#type: str,
+    text: str,
+}
+
+@derive(std.Json)
+struct ToolCallResult {
+    content: Vec<TextContent>,
+    isError: bool,
+}
+
+fn tools_list_json() -> str {
+    r#"{"tools":[{"name":"search_companies","description":"Search Swedish companies on allabolag.se by name, keyword, industry, or organization number.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Company name, keyword, industry, or Swedish organization number to search for."},"page":{"type":"integer","description":"Result page number (1-indexed, 25 results per page). Default: 1.","minimum":1},"limit":{"type":"integer","description":"Maximum number of results to return from the page (1-25). Default: 10.","minimum":1,"maximum":25}},"required":["query"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company","description":"Get a full Swedish company profile from allabolag.se including status, tax registrations, addresses, industries, purpose, key figures, corporate structure, and recent filings.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company_financials","description":"Get multi-year annual financial statements and key ratios (revenue, operating profit, EBITDA, net profit, equity, assets, solidity, ROE, employees, salaries) for a Swedish company from allabolag.se.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."},"years":{"type":"integer","description":"Maximum number of recent fiscal years to return. Default: 5.","minimum":1,"maximum":20}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}},{"name":"get_company_board","description":"Get board members, executives, auditors, and signatory rules (firmateckning) for a Swedish company from allabolag.se.","inputSchema":{"type":"object","properties":{"orgnr":{"type":"string","description":"10-digit Swedish organization number (e.g. '556703-7485' or '5567037485') or an allabolag.se path."}},"required":["orgnr"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}}]}"#
+}
+
+fn negotiate_protocol_version(params_opt: Option<str>) -> str {
+    let .Some(params_str) = params_opt else { return DEFAULT_PROTOCOL_VERSION }
+    let bytes = std.bytes.of_str(params_str)
+    let cur = std.json.Cursor.new(bytes)
+    let client_ver = try { cur.opt_str("protocolVersion")? } catch { std.json.Bad { .. } => .None }
+    let .Some(ver) = client_ver else { return DEFAULT_PROTOCOL_VERSION }
+    if ver == "2026-07-28" || ver == "2025-11-25" || ver == "2025-06-18" || ver == "2025-03-26" || ver == "2024-11-05" {
+        return ver
+    }
+    DEFAULT_PROTOCOL_VERSION
+}
+
+fn initialize_result_json(protocol_version: str) -> str {
+    let v_json = std.json.encode(protocol_version)
+    let name_json = std.json.encode(SERVER_NAME)
+    let ver_json = std.json.encode(SERVER_VERSION)
+    "{\"protocolVersion\":${v_json},\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":${name_json},\"version\":${ver_json}},\"instructions\":\"Use search_companies to find Swedish companies by name or keyword, then use get_company, get_company_financials, or get_company_board with the 10-digit organization number (orgnr).\"}"
+}
+
+fn discover_result_json() -> str {
+    let name_json = std.json.encode(SERVER_NAME)
+    let ver_json = std.json.encode(SERVER_VERSION)
+    "{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":${name_json},\"version\":${ver_json}},\"tools\":${tools_list_json()}}"
+}
+
+fn encode_tool_text(text: str, is_error: bool) -> str {
+    let content: Vec<TextContent> = [TextContent { r#type: "text", text: text.clone() }]
+    let result = ToolCallResult { content, isError: is_error }
+    std.json.encode(result)
+}
+
+fn encode_rpc_result_raw(id: jsonrpc.Id, raw_json: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(raw_json.len() + 64u64)
+    let ok = try {
+        jsonrpc.encode_result_raw_into(id, raw_json, mut buf)?
+        true
+    } catch {
+        jsonrpc.Error { .. } => false
+    }
+    if !ok {
+        return encode_rpc_error(id, jsonrpc.ERR_INTERNAL_ERROR, "Failed to encode JSON-RPC result")
+    }
+    buf.to_str() ?? ""
+}
+
+fn encode_rpc_error(id: jsonrpc.Id, code: i32, message: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(128u64)
+    let err = jsonrpc.RpcError { code, message: message.clone() }
+    jsonrpc.encode_error_into(id, err, mut buf)
+    buf.to_str() ?? ""
+}
+
+fn handle_tool_call(id: jsonrpc.Id, params_opt: Option<str>) -> str needs { http.Client } {
+    let .Some(params_str) = params_opt else {
+        return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing params for tools/call")
+    }
+    let bytes = std.bytes.of_str(params_str)
+    let cur = std.json.Cursor.new(bytes)
+    let tool_name_opt = try { cur.opt_str("name")? } catch { std.json.Bad { .. } => .None }
+    let .Some(tool_name) = tool_name_opt else {
+        return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required 'name' parameter in tools/call")
+    }
+    let args_opt = try { cur.opt_field("arguments")? } catch { std.json.Bad { .. } => .None }
+
+    if tool_name == "search_companies" {
+        let .Some(args) = args_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing arguments for search_companies")
+        }
+        let q_opt = try { args.opt_str("query")? } catch { std.json.Bad { .. } => .None }
+        let .Some(query) = q_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'query'")
+        }
+        let page = (try { args.opt_u64("page")? } catch { std.json.Bad { .. } => .None }) ?? 1u64
+        let limit = (try { args.opt_u64("limit")? } catch { std.json.Bad { .. } => .None }) ?? 10u64
+
+        let out_json = try {
+            let txt = allabolag_mcp_blood.allabolag.search_companies(query, page, limit)?
+            encode_tool_text(txt, false)
+        } catch {
+            allabolag_mcp_blood.allabolag.FetchFail { message } => {
+                encode_tool_text("Error: ${message}", true)
+            }
+        }
+        return encode_rpc_result_raw(id, out_json)
+    }
+
+    if tool_name == "get_company" {
+        let .Some(args) = args_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing arguments for get_company")
+        }
+        let org_opt = try { args.opt_str("orgnr")? } catch { std.json.Bad { .. } => .None }
+        let .Some(orgnr) = org_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'orgnr'")
+        }
+        let out_json = try {
+            let txt = allabolag_mcp_blood.allabolag.get_company(orgnr)?
+            encode_tool_text(txt, false)
+        } catch {
+            allabolag_mcp_blood.allabolag.FetchFail { message } => {
+                encode_tool_text("Error: ${message}", true)
+            }
+        }
+        return encode_rpc_result_raw(id, out_json)
+    }
+
+    if tool_name == "get_company_financials" {
+        let .Some(args) = args_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing arguments for get_company_financials")
+        }
+        let org_opt = try { args.opt_str("orgnr")? } catch { std.json.Bad { .. } => .None }
+        let .Some(orgnr) = org_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'orgnr'")
+        }
+        let years = (try { args.opt_u64("years")? } catch { std.json.Bad { .. } => .None }) ?? 5u64
+        let out_json = try {
+            let txt = allabolag_mcp_blood.allabolag.get_company_financials(orgnr, years)?
+            encode_tool_text(txt, false)
+        } catch {
+            allabolag_mcp_blood.allabolag.FetchFail { message } => {
+                encode_tool_text("Error: ${message}", true)
+            }
+        }
+        return encode_rpc_result_raw(id, out_json)
+    }
+
+    if tool_name == "get_company_board" {
+        let .Some(args) = args_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing arguments for get_company_board")
+        }
+        let org_opt = try { args.opt_str("orgnr")? } catch { std.json.Bad { .. } => .None }
+        let .Some(orgnr) = org_opt else {
+            return encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Missing required string argument 'orgnr'")
+        }
+        let out_json = try {
+            let txt = allabolag_mcp_blood.allabolag.get_company_board(orgnr)?
+            encode_tool_text(txt, false)
+        } catch {
+            allabolag_mcp_blood.allabolag.FetchFail { message } => {
+                encode_tool_text("Error: ${message}", true)
+            }
+        }
+        return encode_rpc_result_raw(id, out_json)
+    }
+
+    encode_rpc_error(id, jsonrpc.ERR_INVALID_PARAMS, "Unknown tool: ${tool_name}")
+}
+
+fn dispatch_request(req: jsonrpc.Request) -> str needs { http.Client } {
+    if req.method == "initialize" {
+        let ver = negotiate_protocol_version(req.params)
+        return encode_rpc_result_raw(req.id, initialize_result_json(ver))
+    }
+    if req.method == "ping" {
+        return encode_rpc_result_raw(req.id, "{}")
+    }
+    if req.method == "tools/list" {
+        return encode_rpc_result_raw(req.id, tools_list_json())
+    }
+    if req.method == "server/discover" {
+        return encode_rpc_result_raw(req.id, discover_result_json())
+    }
+    if req.method == "tools/call" {
+        return handle_tool_call(req.id, req.params)
+    }
+    if req.method == "resources/list" {
+        return encode_rpc_result_raw(req.id, "{\"resources\":[]}")
+    }
+    if req.method == "prompts/list" {
+        return encode_rpc_result_raw(req.id, "{\"prompts\":[]}")
+    }
+    encode_rpc_error(req.id, jsonrpc.ERR_METHOD_NOT_FOUND, "Method not found: ${req.method}")
+}
+
+/// Handles a single newline-delimited JSON-RPC 2.0 message line.
+/// Returns `Option.None` for notifications or blank lines; `Option.Some(response_json)` for requests/errors.
+pub fn handle_line(line: str) -> Option<str> needs { http.Client } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let incoming = try {
+        jsonrpc.parse_incoming(trimmed)?
+    } catch {
+        jsonrpc.Error { code, message, .. } => {
+            let err_code = if code != 0i32 { code } else { jsonrpc.ERR_PARSE_ERROR }
+            return .Some(encode_rpc_error(jsonrpc.Id.Null, err_code, message))
+        }
+    }
+    match incoming {
+        .Single { item } => {
+            match item {
+                .Request { request } => .Some(dispatch_request(request)),
+                .Notification { .. } => .None,
+                .Invalid { id, error } => .Some(encode_rpc_error(id, error.code, error.message)),
+            }
+        }
+        .Batch { items } => {
+            let replies: Vec<str> = []
+            for item in move items {
+                match item {
+                    .Request { request } => replies.push(dispatch_request(request)),
+                    .Notification { .. } => {}
+                    .Invalid { id, error } => replies.push(encode_rpc_error(id, error.code, error.message)),
+                }
+            }
+            if replies.is_empty() {
+                .None
+            } else {
+                .Some("[${std.text.join(replies, ",")}]")
+            }
+        }
+    }
+}
